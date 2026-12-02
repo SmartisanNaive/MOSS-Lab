@@ -37,7 +37,7 @@ export function createDelegation({ controller, workspaces, events, timeoutMs = 3
   }
   const changed = () => { for (const listener of subscribers) { try { listener() } catch { console.warn('xiaozhi task observer failed') } } }
   const focus = reason => { focusSequence = Math.max(focusSequence + 1, Date.now()); focusReason = reason }
-  const publicJob = job => ({ jobId: job.jobId, sessionId: job.sessionId, status: job.status, result: job.result, cycleId: job.cycleId, phase: job.phase, question: job.question, voiceQuestion: job.voiceQuestion ?? null, preview: job.preview, supersededBy: job.supersededBy, ...(job.followJobId ? { followJobId: job.followJobId } : {}) })
+  const publicJob = job => ({ jobId: job.jobId, sessionId: job.sessionId, status: job.status, result: job.result, cycleId: job.cycleId, phase: job.phase, question: job.question, voiceQuestion: job.voiceQuestion ?? null, voiceProgress: job.voiceProgress ?? null, preview: job.preview, supersededBy: job.supersededBy, source: job.source, ...(job.followJobId ? { followJobId: job.followJobId } : {}) })
 
   async function admit(message, { newExperiment, source, replyTo }) {
     if (closed) throw new Error('委派服务已关闭')
@@ -51,7 +51,7 @@ export function createDelegation({ controller, workspaces, events, timeoutMs = 3
     const replacing = active(previous)
     if (jobs.size >= 100) jobs.delete(jobs.keys().next().value)
     const jobId = randomUUID()
-    const job = { jobId, status: 'running', sessionId: null, result: null, cycleId: replacing && !newExperiment ? previous.cycleId : jobId, phase: 'preparing', question: null, preview: null, supersededBy: null, claimed: false }
+    const job = { jobId, status: 'running', sessionId: null, result: null, cycleId: replacing && !newExperiment ? previous.cycleId : jobId, source: source ?? null, phase: 'preparing', question: null, voiceQuestion: null, voiceProgress: null, preview: null, supersededBy: null, claimed: false }
     jobs.set(jobId, job)
     let stopClaim, stopEvent, stopDiscard, timer
     let promptStarted = false, observing = true, observationClosed = false
@@ -164,7 +164,7 @@ export function createDelegation({ controller, workspaces, events, timeoutMs = 3
       }
       return {
         assertCurrent,
-        needsInput: (question, voiceQuestion) => publish('needs_input', { question, ...(typeof voiceQuestion === 'string' && voiceQuestion.trim() ? { voiceQuestion: voiceQuestion.trim() } : {}) }),
+        needsInput: (question, voiceQuestion, voiceProgress) => publish('needs_input', { question, ...(typeof voiceQuestion === 'string' && voiceQuestion.trim() ? { voiceQuestion: voiceQuestion.trim() } : {}), ...(typeof voiceProgress === 'string' && voiceProgress.trim() ? { voiceProgress: voiceProgress.trim() } : {}) }),
         previewReady: ({ id, revision }) => publish('preview_ready', { preview: { id, revision } }),
       }
     },

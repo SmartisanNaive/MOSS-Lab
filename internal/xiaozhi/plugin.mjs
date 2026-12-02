@@ -54,7 +54,7 @@ export function apply(ctx, config) {
       const current = delegation.workbench()
       if (current.focusSequence > seenFocus) { seenFocus = current.focusSequence; void wakeup.wake().then(reportWake) }
     })
-    const recordSpeech = result => { record({ kind: 'speech_decision', jobId: result.jobId, cycleId: result.cycleId, phase: result.phase, speak: result.speech.speak, reason: result.speech.reason, waitingCount: result.speech.waitingCount, at: Date.now() }); return result }
+    const recordSpeech = (result, options) => { record({ kind: 'speech_decision', jobId: result.jobId, cycleId: result.cycleId, phase: result.phase, speak: result.speech.speak, reason: result.speech.reason, waitingCount: result.speech.waitingCount, userQuery: options?.userQuery === true, jobIdSource: options?.jobIdSource ?? 'explicit', at: Date.now() }); return result }
     const workbench = {
       ...delegation,
       async submit(message, options) {
@@ -63,7 +63,7 @@ export function apply(ctx, config) {
         return receipt
       },
       voiceReceipt: id => recordSpeech(feedback.receipt(id)),
-      voiceStatus: async (id, options) => recordSpeech(await feedback.status(id, options)),
+      voiceStatus: async (id, options) => recordSpeech(await feedback.status(id, options), options),
       voiceSettle: async (id, options) => recordSpeech(await feedback.settle(id, options)),
       workbench() {
         return { ...delegation.workbench(), connection: disconnect?.snapshot() ?? { status: 'not_configured', registered: false, reconnects: 0, lastCall: null }, wakeup: wakeup.state(), speechPolicy: feedback.snapshot() }

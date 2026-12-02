@@ -38,9 +38,12 @@ test('the voice tool contract releases the device to listen after an end-turn de
   const byName = new Map(listing.result.tools.map(tool => [tool.name, tool.description]))
   assert.match(byName.get('moss_delegate'), /speech\.next/)
   assert.match(byName.get('moss_delegate'), /end-turn/)
-  assert.match(byName.get('moss_delegate'), /最多 3 次等待提示/)
+  assert.match(byName.get('moss_delegate'), /最多 4 次等待提示/)
   assert.match(byName.get('moss_task_status'), /end-turn/)
   assert.match(byName.get('moss_task_status'), /让设备聆听/)
+  assert.match(byName.get('moss_task_status'), /自动观察时始终传 jobId/)
+  const statusTool = listing.result.tools.find(tool => tool.name === 'moss_task_status')
+  assert.equal('required' in statusTool.inputSchema, false)
 })
 
 test('reports live-control modes without exposing the robot address', async () => {

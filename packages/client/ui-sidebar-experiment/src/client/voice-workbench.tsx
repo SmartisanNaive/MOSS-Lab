@@ -5,14 +5,14 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from './status.ts'
 import css from './Experiment.module.css'
 
-type State = { sequence: number }
-type Actions = { acknowledge: (draft: State, sequence: number) => void }
+type State = { sequence: number; sessionId: string | null }
+type Actions = { acknowledge: (draft: State, sequence: number, sessionId: string | null) => void }
 
-/** Remember navigation receipts without taking selection away on every poll. */
+/** Remember the followed voice session and navigation receipt without taking selection away on every poll. */
 export function createVoiceNavigationStore(): EngineStoreHandle<State, Actions> {
   return defineStore({
-    init: (): State => ({ sequence: -1 }),
-    actions: { acknowledge: (draft, sequence) => { draft.sequence = sequence } },
+    init: (): State => ({ sequence: -1, sessionId: null }),
+    actions: { acknowledge: (draft, sequence, sessionId) => { draft.sequence = sequence; draft.sessionId = sessionId } },
   })
 }
 
@@ -25,20 +25,23 @@ export interface VoiceNavigationInjected {
 export function VoiceWorkbench({ useResource, useStore, actions, navigate, reply, t }: PropsRuntime<'shell.overlay'> & PropsStore<ReturnType<typeof createVoiceNavigationStore>> & VoiceNavigationInjected & PropsLocale<'sidebarExperiment'>) {
   const resource = useResource<'voiceworkbench'>('dsh-resource://voiceworkbench/current')
   const sequence = useStore(state => state.sequence)
+  const followed = useStore(state => state.sessionId)
   const value = resource.value
-  const target = value?.status === 'idle' ? null : value?.sessionId
+  const target = value?.status === 'idle' ? null : value?.sessionId ?? null
   const accepted = value?.focusSequence ?? value?.sequence
+  const changedSession = target !== null && target !== followed
+  const focusAdvanced = accepted !== undefined && target !== null && accepted > sequence
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   useEffect(() => {
-    if (!target || accepted === undefined || accepted <= sequence) return
+    if (!target || (!changedSession && !focusAdvanced)) return
     const controller = new AbortController()
     setFailed(false)
     void (async () => {
       for (let attempt = 0; attempt < 4 && isActive(controller.signal); attempt++) {
         try {
           await navigate(target, controller.signal)
-          if (isActive(controller.signal)) actions.acknowledge(accepted)
+          if (isActive(controller.signal)) actions.acknowledge(accepted ?? sequence, target)
           return
         } catch {
           if (!isActive(controller.signal)) return
@@ -48,7 +51,7 @@ export function VoiceWorkbench({ useResource, useStore, actions, navigate, reply
       }
     })()
     return () =>{  controller.abort() }
-  }, [target, accepted, sequence, actions, navigate, retry])
+  }, [target, accepted, sequence, changedSession, focusAdvanced, actions, navigate, retry])
   return <>
     {failed && <div role="alert">{t('voiceNavigationFailed')} <button type="button" onClick={() => { setRetry(value => value + 1) }}>{t('refresh')}</button></div>}
     {resource.status === 'live' && value?.phase === 'needs_input' && value.jobId && value.question &&

@@ -3,7 +3,7 @@ import WebSocket from 'ws'
 const tools = [
   {
     name: 'moss_status',
-    description: '查询电脑端 MOSS 实验服务、委派能力和真机运行模式。live_control=approval_required 表示可让电脑端实验助手经网页确认后运行真机，语音端不能直接启动；该状态不代表机器人已就绪。',
+    description: '查询电脑端 MOSS 实验服务、委派能力和真机运行模式。live_control=approval_required 表示可让电脑端实验助手经网页确认后运行真机，语音端不能直接启动；该状态不代表机器人已就绪。用户问实验进度或结果时改用 moss_task_status（jobId 可省略）。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -18,13 +18,13 @@ const tools = [
   },
   {
     name: 'moss_delegate',
-    description: '把用户原话交给电脑上的当前实验助手。生成中改口也立即提交，最新要求覆盖旧要求。仅明确另开实验才设 newExperiment=true（也接受 newTask 别名）。严格按返回的 speech.speak/text 播报一次，然后按 speech.next 行动：poll 时继续调用 moss_task_status 观察；end-turn 时朗读后立即结束本轮回复、不再调用任何工具，让设备回到聆听状态；wait 时保持安静继续观察。最多 3 次等待提示。用户提出新要求时先处理这个新要求，不要先回答之前的问题；旧任务的完成结果只在用户明确问进度时朗读。返回里的 result 和 question 是给电脑端看的提示，不要朗读。awaitingConfirmation=true 时朗读问题后结束本轮，等用户回答后再调用本工具。',
+    description: '把用户原话交给电脑上的当前实验助手。生成中改口也立即提交，最新要求覆盖旧要求。仅明确另开实验才设 newExperiment=true（也接受 newTask 别名）。严格按返回的 speech.speak/text 播报一次，然后按 speech.next 行动：poll 时继续调用 moss_task_status 观察、不要结束本轮；end-turn 时朗读后立即结束本轮回复、不再调用任何工具，让设备回到聆听状态；wait 时保持安静继续观察。最多 4 次等待提示。用户提出新要求时先处理这个新要求，不要先回答之前的问题；旧任务的完成结果只在用户明确问进度时朗读。返回里的 result 和 question 是给电脑端看的提示，不要朗读。awaitingConfirmation=true 时朗读问题后结束本轮，等用户回答后再调用本工具。',
     inputSchema: { type: 'object', properties: { newExperiment: { type: 'boolean', description: '仅当用户明确要求另开新实验时为 true，普通补充和修改保持 false。' }, newTask: { type: 'boolean', description: '兼容旧调用方的别名。新调用使用 newExperiment。' }, message: { type: 'string', minLength: 1, maxLength: 8000, description: '用户提出的完整任务和已知实验条件。' } }, required: ['message'], additionalProperties: false },
   },
   {
     name: 'moss_task_status',
-    description: '持续观察 MOSS 任务。只在 speech.speak=true 时朗读 speech.text 一次；先看 speech.next：poll 时继续调用本工具，end-turn 时朗读后立即结束本轮回复让设备聆听，wait 时保持安静继续查询，不要因为暂时没有播报就停止。遇 followJobId 改查最新任务；用户改口立即改调 moss_delegate。completed/error 后只说指定短句，不读 result、question、JSON 或复述方案。仅用户主动问进度时设 userQuery=true。',
-    inputSchema: { type: 'object', properties: { jobId: { type: 'string', minLength: 1, maxLength: 128 }, userQuery: { type: 'boolean', description: '只有用户明确询问当前进度才为true，自动观察必须false。' } }, required: ['jobId'], additionalProperties: false },
+    description: '持续观察 MOSS 任务。拿到任务编号后，自动观察时始终传 jobId；只在没有编号、编号失效或用户直接问进度时省略 jobId（省略时查询当前实验的最新任务）。只在 speech.speak=true 时朗读 speech.text 一次；先看 speech.next：poll 时继续调用本工具观察、不要结束本轮，end-turn 时朗读后立即结束本轮回复让设备聆听，wait 时保持安静继续查询，不要因为暂时没有播报就停止。运行中（包括用户问进度）一般返回 poll，只有完成、追问或最后一条等待提示才返回 end-turn。只有用户主动问进度才设 userQuery=true，自动观察必须保持 false。遇 followJobId 改查最新任务；用户改口立即改调 moss_delegate。completed/error 后只说指定短句，不读 result、question、JSON 或复述方案。',
+    inputSchema: { type: 'object', properties: { jobId: { type: 'string', minLength: 1, maxLength: 128, description: '电脑端任务编号；自动观察时始终传入，省略时查询当前实验的最新任务。' }, userQuery: { type: 'boolean', description: '只有用户明确询问当前进度才为true，自动观察必须false。' } }, additionalProperties: false },
   },
 ]
 
@@ -32,6 +32,18 @@ function response(id, result) { return { jsonrpc: '2.0', id, result } }
 function failure(id, code, message) { return { jsonrpc: '2.0', id, error: { code, message } } }
 function text(value, isError = false) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError ? { isError: true } : {}) }
+}
+/** Spoken decision for a voice turn that has no task to observe. */
+function idleReport() {
+  return { status: 'idle', jobId: null, result: null, question: null,
+    speech: { speak: true, text: '现在没有正在准备的实验。', reason: 'idle', next: 'end-turn',
+      instruction: '只朗读 text 一次，然后结束本轮回复，让设备回到聆听状态。' } }
+}
+/** Spoken decision when the requested receipt expired and no newer task exists. */
+function expiredReport() {
+  return { status: 'expired', jobId: null, result: null, question: null,
+    speech: { speak: true, text: '之前那条任务记录已经失效了，我这边查不到结果。', reason: 'expired', next: 'end-turn',
+      instruction: '只朗读 text 一次，然后结束本轮回复，让设备回到聆听状态。' } }
 }
 
 /** Handle an MCP JSON-RPC message using only the fixed session's read methods.
@@ -77,11 +89,15 @@ export async function handleMessage(message, store, sessionId, delegation, conte
   }
   if (name === 'moss_delegate' || name === 'moss_task_status') {
     const submitting = name === 'moss_delegate'
-    const [key, flag, limit] = submitting ? ['message', 'newExperiment', 8000] : ['jobId', 'userQuery', 128]
-    if (Object.keys(args).some(arg => arg !== key && arg !== flag && !(submitting && arg === 'newTask')) ||
-      (args[flag] !== undefined && typeof args[flag] !== 'boolean') ||
-      (submitting && args.newTask !== undefined && (typeof args.newTask !== 'boolean' || (args.newExperiment !== undefined && args.newExperiment !== args.newTask))) ||
-      typeof args[key] !== 'string' || !args[key].trim() || args[key].length > limit) return failure(id, -32602, 'Invalid tool arguments')
+    const valid = submitting
+      ? Object.keys(args).every(arg => ['message', 'newExperiment', 'newTask'].includes(arg)) &&
+        (args.newExperiment === undefined || typeof args.newExperiment === 'boolean') &&
+        (args.newTask === undefined || (typeof args.newTask === 'boolean' && (args.newExperiment === undefined || args.newExperiment === args.newTask))) &&
+        typeof args.message === 'string' && Boolean(args.message.trim()) && args.message.length <= 8000
+      : Object.keys(args).every(arg => ['jobId', 'userQuery'].includes(arg)) &&
+        (args.userQuery === undefined || typeof args.userQuery === 'boolean') &&
+        (args.jobId === undefined || (typeof args.jobId === 'string' && Boolean(args.jobId.trim()) && args.jobId.length <= 128))
+    if (!valid) return failure(id, -32602, 'Invalid tool arguments')
     if (!delegation) return response(id, text({ error: '委派服务不可用。' }, true))
     try {
       if (submitting) {
@@ -94,7 +110,28 @@ export async function handleMessage(message, store, sessionId, delegation, conte
         const finished = settled !== null && !['running', 'timeout'].includes(settled.status)
         return response(id, text(finished ? { ...receipt, ...settled } : receipt))
       }
-      return response(id, text(delegation.voiceStatus ? await delegation.voiceStatus(args.jobId, { userQuery: args.userQuery ?? false, signal: context.signal }) : delegation.get(args.jobId)))
+      const latestJobId = () => delegation.workbench?.().jobId ?? null
+      const omitted = args.jobId === undefined
+      // An omitted receipt must not turn an automatic poll into a progress
+      // question: that reply would end the turn before the answer exists. Only
+      // the caller's userQuery flag decides that.
+      const userQuery = args.userQuery ?? false
+      const read = async (jobId, jobIdSource = omitted ? 'latest' : 'explicit') => delegation.voiceStatus
+        ? await delegation.voiceStatus(jobId, { userQuery, signal: context.signal, jobIdSource })
+        : delegation.get(jobId)
+      let jobId = args.jobId
+      if (omitted) {
+        jobId = latestJobId()
+        if (!jobId) return response(id, text(idleReport()))
+      }
+      try {
+        return response(id, text(await read(jobId)))
+      } catch {
+        if (omitted) throw new Error('任务记录不可读')
+        const latest = latestJobId()
+        if (!latest || latest === jobId) return response(id, text(expiredReport()))
+        return response(id, text({ ...await read(latest, 'fallback'), note: '旧任务记录已失效，以下是最新任务。' }))
+      }
     } catch (error) {
       return response(id, text({ error: String(error.message).slice(0, 300) }, true))
     }

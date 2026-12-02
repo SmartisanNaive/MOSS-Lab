@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDelegation } from './delegation.mjs'
-import { createVoiceFeedback, spokenReply } from './voice-feedback.mjs'
+import { createVoiceFeedback, spokenReply, spokenSummary } from './voice-feedback.mjs'
 import { handleMessage } from './bridge.mjs'
 
 function fixture() {
@@ -86,12 +86,17 @@ test('three wait hints cover the whole amendment cycle; automatic completion is 
     now = 15
     const waiting = await feedback.status(first.jobId)
     assert.equal(waiting.speech.waitingCount, 2)
-    assert.equal(waiting.speech.next, 'end-turn')
-    assert.match(waiting.speech.instruction, /结束本轮/)
+    assert.equal(waiting.speech.next, 'poll')
+    assert.match(waiting.speech.instruction, /继续/)
     const latest = await f.delegation.submit('4 repeats'); f.claim(1)
-    assert.equal(feedback.receipt(latest.jobId).speech.speak, false)
+    const amended = feedback.receipt(latest.jobId)
+    assert.equal(amended.speech.text, '收到修改，正在准备。')
+    assert.equal(amended.speech.waitingCount, 2)
     now = 45
-    assert.equal((await feedback.status(latest.jobId)).speech.waitingCount, 3)
+    const released = await feedback.status(latest.jobId)
+    assert.equal(released.speech.waitingCount, 3)
+    assert.equal(released.speech.next, 'end-turn')
+    assert.match(released.speech.instruction, /结束本轮/)
     now = 10000
     for (let i = 0; i < 65; i++) assert.equal((await feedback.status(latest.jobId)).speech.speak, false)
     const old = await feedback.status(first.jobId)
@@ -138,6 +143,14 @@ test('spoken replies carry the answer itself, stripped of report formatting', ()
   assert.match(long, /详情看电脑/)
 })
 
+test('completion summaries keep a few leading sentences within the budget', () => {
+  assert.equal(spokenSummary('第一句。第二句。第三句。'), '第一句。第二句。第三句。')
+  assert.equal(spokenSummary('确认了：磁力架在 C3，但台面配置缺 C3 落点。细节见下。'), '确认了：磁力架在 C3，但台面配置缺 C3 落点。细节见下。')
+  const clipped = spokenSummary('第一句说明这次搬运没有发生，因为台面配置缺少 C3 的落点区域，需要在触屏重新设置一次磁力架并保存。第二句补充很多细节，包括落点坐标和磁力架型号。第三句还要说明目标板孔位。')
+  assert.ok(clipped.length <= 120)
+  assert.match(clipped, /详情看电脑/)
+})
+
 test('one delegate call can already return the finished answer', async () => {
   const f = fixture()
   const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 1, settleMs: 40 })
@@ -156,23 +169,68 @@ test('one delegate call can already return the finished answer', async () => {
   } finally { feedback.close(); f.delegation.close() }
 })
 
-test('a new request never replays the previous answer, but an explicit progress query still reports it', async () => {
+test('a new request never replays an answer the device already heard, but an explicit progress query still reports it', async () => {
   const f = fixture()
   const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 1, settleMs: 0 })
   const delegation = { ...f.delegation, voiceReceipt: feedback.receipt, voiceStatus: feedback.status,
     voiceSettle: (id, options) => feedback.settle(id, options) }
   const call = (id, message) => handleMessage({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'moss_delegate', arguments: { message } } }, {}, null, delegation)
-  const status = id => handleMessage({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'moss_task_status', arguments: { jobId: id } } }, {}, null, delegation)
+  const status = (id, args = { jobId: id }) => handleMessage({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'moss_task_status', arguments: args } }, {}, null, delegation)
   try {
     const first = JSON.parse((await call(1, '设计一个实验')).result.content[0].text)
     f.claim(0)
     f.end(0, '第一件事已经完成：协议已通过本地模拟。')
+    const heard = JSON.parse((await status(first.jobId)).result.content[0].text)
+    assert.equal(heard.speech.speak, true)
     const second = JSON.parse((await call(2, '再改一下体积')).result.content[0].text)
     assert.equal(second.previousSpeech, undefined)
     assert.equal(second.speech.speak, true)
-    const old = JSON.parse((await status(first.jobId)).result.content[0].text)
+    const old = JSON.parse((await status(first.jobId, { jobId: first.jobId, userQuery: true })).result.content[0].text)
     assert.equal(old.speech.text, '第一件事已经完成：协议已通过本地模拟。')
     assert.equal(old.speech.next, 'end-turn')
+  } finally { feedback.close(); f.delegation.close() }
+})
+
+test('a missed completion is not announced on the next delegation and is reported only when asked', async () => {
+  const f = fixture()
+  const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 1, now: () => 0 })
+  try {
+    const first = await f.delegation.submit('长时间实验', { source: 'xiaozhi' }); f.claim(0)
+    // The device ends its turn before the workbench answers.
+    f.end(0, '方案已经准备好，请在电脑上查看。')
+    const next = await f.delegation.submit('新的问题', { source: 'xiaozhi' }); f.claim(1)
+    const receipt = feedback.receipt(next.jobId)
+    assert.equal(receipt.previousSpeech, undefined)
+    assert.equal(receipt.speech.text, '实验正在准备。')
+    const asked = await feedback.status(first.jobId, { userQuery: true })
+    assert.equal(asked.speech.text, '方案已经准备好，请在电脑上查看。')
+  } finally { feedback.close(); f.delegation.close() }
+})
+
+test('a clarification the device never heard is reported only when asked', async () => {
+  const f = fixture()
+  const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 10000, now: () => 0 })
+  try {
+    const first = await f.delegation.submit('搬板', { source: 'xiaozhi' }); f.claim(0)
+    f.delegation.captureIntent(first.sessionId).needsInput('需要确认型号', '还需要：PCR板型号', '已记下：搬板')
+    f.end(0, '已记下：搬板。还需要：PCR板型号')
+    const asked = await feedback.status(first.jobId, { userQuery: true })
+    assert.equal(asked.speech.text, '已记下：搬板。还需要：PCR板型号')
+  } finally { feedback.close(); f.delegation.close() }
+})
+
+test('waiting hints name the preparation instead of terse acknowledgements', async () => {
+  const f = fixture()
+  let now = 0
+  const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 1, now: () => now })
+  try {
+    const accepted = await f.delegation.submit('准备实验'); f.claim(0)
+    assert.equal(feedback.receipt(accepted.jobId).speech.text, '实验正在准备。')
+    now = 15
+    assert.equal((await feedback.status(accepted.jobId)).speech.text, '实验还在准备。')
+    assert.equal((await feedback.status(accepted.jobId, { userQuery: true })).speech.text, '实验正在准备。')
+    const amended = await f.delegation.submit('再加一个条件'); f.claim(1)
+    assert.equal(feedback.receipt(amended.jobId).speech.text, '收到修改，正在准备。')
   } finally { feedback.close(); f.delegation.close() }
 })
 
@@ -249,6 +307,19 @@ test('the workbench voice question names only the missing facts', async () => {
     const heard = await feedback.status(accepted.jobId)
     assert.equal(heard.speech.text, '还需要：目标板孔位、每孔体积')
     assert.equal(heard.question, '还需要：目标板孔位、每孔体积')
+    assert.equal(heard.speech.next, 'end-turn')
+  } finally { feedback.close(); f.delegation.close() }
+})
+
+test('a clarification speaks the progress summary before the missing facts', async () => {
+  const f = fixture()
+  const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 10000 })
+  try {
+    const accepted = await f.delegation.submit('missing conditions'); f.claim(0)
+    f.delegation.captureIntent(accepted.sessionId).needsInput('请提供参数', '还需要：每孔体积', '我按默认参数先做了')
+    const heard = await feedback.status(accepted.jobId)
+    assert.equal(heard.awaitingConfirmation, true)
+    assert.equal(heard.speech.text, '我按默认参数先做了。还需要：每孔体积')
     assert.equal(heard.speech.next, 'end-turn')
   } finally { feedback.close(); f.delegation.close() }
 })

@@ -150,7 +150,7 @@ it('retries a cold catalog and cancels retry work when the overlay leaves', asyn
   expect(screen.queryByRole('alert')).toBeNull()
   view.unmount()
   const pending = vi.fn().mockRejectedValue(new Error('catalog pending'))
-  const cancelled = render(<VoiceWorkbench {...props} useStore={select => select({ sequence: -1 })} navigate={pending} />)
+  const cancelled = render(<VoiceWorkbench {...props} useStore={select => select({ sequence: -1, sessionId: null })} navigate={pending} />)
   await waitFor(() => { expect(pending).toHaveBeenCalledTimes(1) })
   cancelled.unmount()
   await new Promise(resolve => setTimeout(resolve, 300))
@@ -172,6 +172,22 @@ it('leaves selection alone for amendments and follows only a focus event', async
   focusSequence++
   view.rerender(<VoiceWorkbench {...props} />)
   await waitFor(() => { expect(navigate).toHaveBeenCalledTimes(2) })
+  view.unmount()
+})
+
+it('switches when the voice session changes even without a new focus event', async () => {
+  const store = createVoiceNavigationStore().create()
+  const navigate = vi.fn(async () => {})
+  let sessionId = 'first-session'
+  const props = { useResource: () => ({ status: 'live', value: { sequence: 1, focusSequence: 10, status: 'running', sessionId } }),
+    useStore: (select: (state: ReturnType<typeof store.getSnapshot>) => unknown) => select(store.getSnapshot()),
+    actions: store.actions, navigate, t: (key: string) => key } as Parameters<typeof VoiceWorkbench>[0]
+  const view = render(<VoiceWorkbench {...props} />)
+  await waitFor(() => { expect(navigate).toHaveBeenCalledTimes(1) })
+  sessionId = 'second-session'
+  view.rerender(<VoiceWorkbench {...props} />)
+  await waitFor(() => { expect(navigate).toHaveBeenCalledTimes(2) })
+  expect(navigate).toHaveBeenLastCalledWith('second-session', expect.any(AbortSignal))
   view.unmount()
 })
 
