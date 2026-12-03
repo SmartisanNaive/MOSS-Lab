@@ -3,5 +3,5 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write internal/xiaozhi/README.md
 /xiaozhi-mcp-bridge:
-  en: e0dc331c291c6784
-  zh: 295748c0f23f4267
+  en: 5db4ae124cef392f
+  zh: 595b911b94589f99

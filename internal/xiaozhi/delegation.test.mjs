@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDelegation } from './delegation.mjs'
 import { handleMessage } from './bridge.mjs'
+import { createVoiceFeedback } from './voice-feedback.mjs'
 
 function fixture({ timeoutMs = 10000, overrides = {}, failListener } = {}) {
   const listeners = new Map()
@@ -190,9 +191,33 @@ test('MCP delegates and reports task errors without accepting a session argument
     const accepted = JSON.parse(reply.result.content[0].text)
     assert.equal(accepted.sessionId, 'session-1')
     assert.equal((await call(2, 'moss_delegate', { message: 'x', sessionId: 'other' })).error.code, -32602)
-    const error = await call(3, 'moss_task_status', { jobId: 'unknown' })
-    assert.equal(error.result.isError, true)
+    const expired = await call(3, 'moss_task_status', { jobId: 'unknown' })
+    const fallback = JSON.parse(expired.result.content[0].text)
+    assert.equal(expired.result.isError, undefined)
+    assert.equal(fallback.note, '旧任务记录已失效，以下是最新任务。')
+    assert.equal(fallback.jobId, accepted.jobId)
   } finally { f.delegation.close() }
+})
+
+test('MCP task status resolves the latest task when the caller omits its receipt', async () => {
+  const f = fixture()
+  const store = { getForSession() {}, getChecksForSession() {} }
+  const feedback = createVoiceFeedback({ delegation: f.delegation, offsetsMs: [0, 15, 45], pollWaitMs: 1, now: () => 0 })
+  const delegation = { ...f.delegation, voiceReceipt: feedback.receipt, voiceStatus: feedback.status }
+  try {
+    const call = (id, name, args) => handleMessage({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, store, null, delegation)
+    const idle = JSON.parse((await call(1, 'moss_task_status', {})).result.content[0].text)
+    assert.equal(idle.status, 'idle')
+    assert.equal(idle.speech.text, '现在没有正在准备的实验。')
+    const accepted = JSON.parse((await call(2, 'moss_delegate', { message: '模拟实验' })).result.content[0].text)
+    const quiet = JSON.parse((await call(3, 'moss_task_status', {})).result.content[0].text)
+    assert.equal(quiet.jobId, accepted.jobId)
+    assert.equal(quiet.status, 'running')
+    assert.equal(quiet.speech.speak, false)
+    const asked = JSON.parse((await call(4, 'moss_task_status', { userQuery: true })).result.content[0].text)
+    assert.equal(asked.jobId, accepted.jobId)
+    assert.equal(asked.speech.text, '实验正在准备。')
+  } finally { feedback.close(); f.delegation.close() }
 })
 
 
